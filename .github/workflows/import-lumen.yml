@@ -1,0 +1,54 @@
+name: import-lumen
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 从 fxfall/ZWRT 拉取 luci-app-lumen 包
+        run: |
+          set -euo pipefail
+          SRC_REPO="fxfall/ZWRT"
+          SRC_REF="master"
+          SRC_DIR="package/fxfall/luci-app-lumen"
+          DEST_DIR="luci-app-lumen"
+
+          curl -fsSL --retry 3 "https://api.github.com/repos/${SRC_REPO}/git/trees/${SRC_REF}?recursive=1" -o tree.json
+          python3 - <<'PY'
+import json
+t = json.load(open('tree.json'))
+prefix = 'package/fxfall/luci-app-lumen/'
+paths = [n['path'] for n in t['tree'] if n['type'] == 'blob' and n['path'].startswith(prefix)]
+assert paths, '没找到任何文件，检查前缀'
+open('paths.txt', 'w').write('\n'.join(paths) + '\n')
+print(f'[i] 待取文件 {len(paths)} 个')
+PY
+
+          rm -rf "$DEST_DIR"
+          while read -r p; do
+            [ -z "$p" ] && continue
+            rel="${p#package/fxfall/luci-app-lumen/}"
+            mkdir -p "$DEST_DIR/$(dirname "$rel")"
+            curl -fsSL --retry 3 "https://raw.githubusercontent.com/${SRC_REPO}/${SRC_REF}/${p}" -o "$DEST_DIR/$rel"
+          done < paths.txt
+
+          rm -f tree.json paths.txt
+          echo "--- 落地结果 ---"
+          find "$DEST_DIR" -type f | sort | head -80
+          echo "文件总数: $(find "$DEST_DIR" -type f | wc -l)"
+
+      - name: 提交
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "import: luci-app-lumen from fxfall/ZWRT@master" || echo "没有改动"
+          git push
